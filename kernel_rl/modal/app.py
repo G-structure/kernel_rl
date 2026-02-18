@@ -24,6 +24,7 @@ GPU_ARCH_MAPPING = {
     "L4": ["Ada"],
     "T4": ["Turing"],
     "A10G": ["Ampere"],
+    "B200": ["Blackwell"],
 }
 
 # Default configuration
@@ -31,10 +32,7 @@ DEFAULT_GPU = "A100"
 DEFAULT_TIMEOUT = 120  # 2 minutes per kernel by default (tunable via config)
 
 # Get KernelBench root path (for local development)
-KERNELBENCH_ROOT = os.environ.get(
-    "KERNELBENCH_ROOT",
-    "/workspace/kernel_dev/KernelBench"
-)
+KERNELBENCH_ROOT = os.environ.get("KERNELBENCH_ROOT", "/workspace/kernel_dev/KernelBench")
 
 # Build the Modal image with CUDA and KernelBench dependencies
 cuda_version = "12.8.0"
@@ -47,25 +45,21 @@ kernelbench_src = os.path.join(KERNELBENCH_ROOT, "src")
 # Use KernelBench requirements.txt to get all dependencies
 kernelbench_requirements = os.path.join(KERNELBENCH_ROOT, "requirements.txt")
 
-image = (
-    modal.Image.from_registry(f"nvidia/cuda:{tag}", add_python="3.11")
-    .apt_install(
-        "git",
-        "gcc-10",
-        "g++-10",
-        "clang",
-    )
+image = modal.Image.from_registry(f"nvidia/cuda:{tag}", add_python="3.11").apt_install(
+    "git",
+    "gcc-10",
+    "g++-10",
+    "clang",
 )
 # Install requirements only if present to avoid failing when KERNELBENCH_ROOT is missing
 if os.path.exists(kernelbench_requirements):
     image = image.pip_install_from_requirements(kernelbench_requirements)
 # Mount KernelBench src directory (module name "src" from KernelBench)
+# Use add_local_dir since KernelBench's "src" package may not be pip-installed
 if os.path.exists(kernelbench_src):
-    image = image.add_local_python_source(kernelbench_src)
-else:
-    # Fallback: try to mount a local src if available in this repo
-    if os.path.exists("src"):
-        image = image.add_local_python_source("src")
+    image = image.add_local_dir(kernelbench_src, remote_path="/root/src")
+elif os.path.exists("src"):
+    image = image.add_local_dir("src", remote_path="/root/src")
 
 # Create Modal App
 app = modal.App("kernel-rl-evaluator")
@@ -75,8 +69,8 @@ app = modal.App("kernel-rl-evaluator")
     image=image,
     gpu="A100",
     timeout=DEFAULT_TIMEOUT,
-    concurrency_limit=32,
-    keep_warm=0,
+    max_containers=32,
+    min_containers=0,
 )
 class KernelEvaluator:
     """Modal class for kernel evaluation with configurable GPU."""
@@ -113,7 +107,12 @@ class KernelEvaluator:
         from src.utils import set_gpu_arch
 
         # Set GPU architecture for Triton/CUDA compilation
-        set_gpu_arch(gpu_arch)
+        try:
+            set_gpu_arch(gpu_arch)
+        except ValueError:
+            # Architecture not in KernelBench's whitelist (e.g., Blackwell)
+            # Set env var directly — PyTorch 2.9+ recognizes these arch names
+            os.environ["TORCH_CUDA_ARCH_LIST"] = ";".join(gpu_arch)
 
         try:
             result = eval_kernel_against_ref(

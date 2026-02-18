@@ -1,0 +1,113 @@
+# KernelBench RL Training Configuration — cuTile on Blackwell (B200)
+# ===================================================================
+#
+# cuTile-specific config for training kernel optimization on B200 GPUs.
+# Based on rl_kernelbench.yaml with these differences:
+#   - backend: "cute" (KernelBench's cuTile/CUTLASS DSL backend)
+#   - modal_gpu_type: "B200" (Blackwell architecture)
+#   - rag_index_path: cuTile RAG index (built from cutile_ref corpus)
+#   - modal_timeout: 90s (cuTile MLIR compilation can be slower)
+#
+# Build the cuTile RAG index first:
+#   uv run python -m kernel_rl.scripts.build_cutile_rag_index
+#
+# Usage:
+#   python -m kernel_rl.scripts.train_kernel_rl \
+#       --config kernel_rl/config/rl_kernelbench_cutile.yaml \
+#       log_path=./runs/cutile_b200_experiment
+#
+# Required Environment Variables:
+#   TINKER_API_KEY       - Tinker distributed training API key
+#   MODAL_TOKEN_ID       - Modal API token ID
+#   MODAL_TOKEN_SECRET   - Modal API token secret
+
+# =============================================================================
+# Model Configuration
+# =============================================================================
+model_name: "Qwen/Qwen3-30B-A3B"
+lora_rank: 64
+learning_rate: 0.000002
+
+# =============================================================================
+# Generation Configuration
+# =============================================================================
+max_tokens: 16384
+temperature: 1.0
+
+# =============================================================================
+# Training Mode
+# =============================================================================
+mode: "multi_turn"
+
+# =============================================================================
+# Multi-Turn Configuration (Kevin Mode)
+# =============================================================================
+max_turns: 4
+gamma: 0.4
+
+# =============================================================================
+# Training Configuration
+# =============================================================================
+num_substeps: 2
+loss_fn: "importance_sampling"
+
+# KL Regularization
+kl_penalty_coef: 0.0
+kl_discount_factor: 0.0
+
+remove_constant_reward_groups: true
+
+# =============================================================================
+# Logging and Checkpointing
+# =============================================================================
+log_path: "./runs/cutile_rl"
+save_every: 1
+eval_every: 10
+
+wandb_project: null
+wandb_name: null
+
+# =============================================================================
+# Dataset Configuration
+# =============================================================================
+dataset_builder:
+    level: 1
+    start_problem: null
+    end_problem: null
+    backend: "cute"
+    dataset_src: "huggingface"
+
+    batch_size: 8
+    group_size: 16
+    num_epochs: 22
+    shuffle: true
+
+    num_correct_trials: 5
+    measure_performance: true
+
+    # Reward configuration (Kevin-32B compatible)
+    reward_format_weight: 0.0
+    reward_compile_weight: 0.0
+    reward_correctness_weight: 0.3
+    reward_speed_weight: 1.0
+    reward_length_weight: 0.0
+    reward_thinking_weight: 0.0
+
+    test_fraction: 0.1
+
+    renderer_name: "qwen3"
+
+    # RA-ICL Configuration — cuTile corpus
+    prompt_option: "raicl"
+    rag_index_path: "./cutile_rag_index"
+    raicl_k: 3
+
+    # Modal Configuration — B200 (Blackwell)
+    use_modal: true
+    modal_gpu_type: "B200"
+    modal_timeout: 90.0  # cuTile MLIR compilation can be slower
+
+    # Tool calling
+    enable_tools: false
+    max_tool_steps: 4
+    docs_search_roots: ["docs", "README.md"]
