@@ -1,0 +1,131 @@
+# KernelBench RL Training - Kevin-32B Reference Configuration
+# ============================================================
+#
+# This configuration matches Kevin-32B paper (arXiv:2507.11948) as closely
+# as possible. Use this for reproducing Kevin results.
+#
+# Kevin-32B Key Innovations:
+#   - Multi-turn refinement (T=4 turns)
+#   - Discounted returns: R_t = s_t + 0.4*R_{t+1}
+#   - Simple reward: S = 0.3·correct + speedup
+#   - No length/thinking penalties (causes collapse)
+#   - Zero reward for cheating (PyTorch, try-except, pass)
+#   - Thinking removed from prompts (context management)
+#
+# Prerequisites:
+#   1. Build the RAG index (recommended for better initial attempts):
+#      python -m kernel_rl.scripts.build_rag_index --output ./kernel_rag_index
+#
+# Usage:
+#   python -m kernel_rl.scripts.train_kernel_rl \
+#       --config kernel_rl/config/rl_kernelbench_kevin.yaml \
+#       log_path=./runs/kevin_experiment
+
+# =============================================================================
+# Model Configuration
+# Kevin uses QwQ-32B, we use Qwen3-30B-A3B
+# =============================================================================
+model_name: "Qwen/Qwen3-30B-A3B"
+lora_rank: 256
+learning_rate: 0.000002  # Kevin: 2e-6 constant with 0.03 warmup ratio
+
+# =============================================================================
+# Generation Configuration
+# Kevin: 16K initially, 22K at step 30
+# =============================================================================
+max_tokens: 16384
+temperature: 1.0
+
+# =============================================================================
+# Training Mode
+# =============================================================================
+mode: "multi_turn"  # Kevin-style multi-turn refinement
+
+# =============================================================================
+# Multi-Turn Configuration (Kevin Mode)
+# =============================================================================
+max_turns: 4        # Kevin: T=4 refinement attempts
+gamma: 0.4          # Kevin: gamma=0.4 (ablation showed this works best)
+
+# =============================================================================
+# Training Configuration
+# Kevin: 2 gradient steps per batch, 0.05 gradient clipping
+# =============================================================================
+num_substeps: 2     # Kevin uses 2 gradient steps per batch
+loss_fn: "importance_sampling"
+
+# KL Regularization (optional)
+kl_penalty_coef: 0.0
+kl_discount_factor: 0.0
+
+# Remove groups with constant rewards (no learning signal)
+remove_constant_reward_groups: true
+
+# =============================================================================
+# Logging and Checkpointing
+# =============================================================================
+log_path: "./runs/kernel_rl_kevin"
+save_every: 1   # Save every batch for crash recovery
+eval_every: 10
+
+# Weights & Biases (optional)
+wandb_project: null
+wandb_name: null
+
+# =============================================================================
+# Dataset Configuration
+# Kevin: 8 tasks per batch, 16 parallel trajectories per task
+# =============================================================================
+dataset_builder:
+  # Problem selection
+  level: 1
+  start_problem: null
+  end_problem: null
+  backend: "triton"
+  dataset_src: "huggingface"
+
+  # Training configuration
+  # Kevin: 8 × 16 = 128 samples per batch
+  batch_size: 8       # Kevin: 8 tasks per batch
+  group_size: 16      # Kevin: 16 parallel trajectories per task
+  num_epochs: 1
+  shuffle: true
+
+  # Evaluation configuration
+  num_correct_trials: 5
+  measure_performance: true  # Kevin uses speedup in reward
+
+  # ==========================================================================
+  # Reward configuration (Kevin-32B exact)
+  # Kevin formula: S = 0.3·𝟙{correct} + (T_baseline/T_kernel)·𝟙{correct}
+  # ==========================================================================
+  reward_format_weight: 0.0        # Kevin: not used
+  reward_compile_weight: 0.0       # Kevin: not used
+  reward_correctness_weight: 0.3   # Kevin: 0.3 for binary correctness
+  reward_speed_weight: 1.0         # Kevin: linear speedup
+  reward_length_weight: 0.0        # Kevin: causes response collapse
+  reward_thinking_weight: 0.0      # Kevin: thinking removed from prompts
+
+  # Test split
+  test_fraction: 0.1
+
+  # Renderer (should match model)
+  renderer_name: "qwen3"
+
+  # RA-ICL Configuration
+  prompt_option: "raicl"
+  rag_index_path: "./kernel_rag_index"
+  raicl_k: 3
+
+  # ==========================================================================
+  # Modal Configuration (Isolated GPU Evaluation)
+  # Run each kernel in an isolated Modal container with hard timeout
+  # ==========================================================================
+  use_modal: true # Enable Modal for isolated kernel evaluation
+  modal_gpu_type: "A100" # GPU type: A100, H100, L40S, T4
+  modal_timeout: 60.0 # Hard timeout per kernel (seconds)
+
+  # Tool calling (optional)
+  enable_tools: false
+  max_tool_steps: 4
+  docs_search_roots: ["docs", "README.md"]
