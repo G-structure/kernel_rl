@@ -1,5 +1,21 @@
-"""KernelBench RL environments."""
+"""KernelBench and GPU Mode RL environments."""
 
+from kernel_rl.envs.gpumode_client import (
+    GPUModeProblem,
+    discover_gpumode_tasks,
+    evaluate_gpumode_kernel_async,
+    parse_gpumode_response,
+)
+from kernel_rl.envs.gpumode_env import (
+    GPUModeDatasetBuilder,
+    GPUModeEnv,
+    GPUModeEnvGroupBuilder,
+    GPUModeRLDataset,
+    MultiTurnGPUModeDatasetBuilder,
+    MultiTurnGPUModeEnv,
+    MultiTurnGPUModeEnvGroupBuilder,
+    MultiTurnGPUModeRLDataset,
+)
 from kernel_rl.envs.kernelbench_client import (
     KernelBenchProblem,
     KernelEvalResult,
@@ -23,7 +39,7 @@ from kernel_rl.envs.multiturn_kernelbench_env import (
 )
 
 __all__ = [
-    # Single-turn
+    # Single-turn (KernelBench)
     "KernelBenchProblem",
     "KernelEvalResult",
     "evaluate_kernel",
@@ -34,10 +50,23 @@ __all__ = [
     "KernelBenchEnv",
     "KernelBenchEnvGroupBuilder",
     "KernelBenchRLDataset",
-    # Multi-turn (Kevin mode)
+    # Multi-turn KernelBench (Kevin mode)
     "MultiTurnKernelBenchDatasetBuilder",
     "MultiTurnKernelBenchEnv",
     "MultiTurnKernelBenchEnvGroupBuilder",
     "MultiTurnKernelBenchRLDataset",
     "MultiTurnState",
+    # GPU Mode
+    "GPUModeProblem",
+    "discover_gpumode_tasks",
+    "evaluate_gpumode_kernel_async",
+    "parse_gpumode_response",
+    "GPUModeDatasetBuilder",
+    "GPUModeEnv",
+    "GPUModeEnvGroupBuilder",
+    "GPUModeRLDataset",
+    "MultiTurnGPUModeDatasetBuilder",
+    "MultiTurnGPUModeEnv",
+    "MultiTurnGPUModeEnvGroupBuilder",
+    "MultiTurnGPUModeRLDataset",
 ]

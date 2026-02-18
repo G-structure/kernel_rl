@@ -16,9 +16,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from pathlib import Path
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Sequence
 
 import chz
@@ -26,7 +26,6 @@ import numpy as np
 import tinker
 import torch
 from tinker.types import LossFnType
-
 from tinker_cookbook import checkpoint_utils
 from tinker_cookbook.completers import TinkerTokenCompleter, TokensWithLogprobs
 from tinker_cookbook.rl.data_processing import (
@@ -45,6 +44,11 @@ from tinker_cookbook.tokenizer_utils import Tokenizer
 from tinker_cookbook.utils import ml_log
 from tinker_cookbook.utils.misc_utils import timed
 
+from kernel_rl.envs.gpumode_env import (
+    GPUModeDatasetBuilder,
+    MultiTurnGPUModeDatasetBuilder,
+    MultiTurnGPUModeEnv,
+)
 from kernel_rl.envs.kernelbench_env import KernelBenchDatasetBuilder
 from kernel_rl.envs.multiturn_kernelbench_env import (
     MultiTurnKernelBenchDatasetBuilder,
@@ -68,8 +72,8 @@ def remove_mask(datum: tinker.Datum) -> tinker.Datum:
 
 
 from kernel_rl.training.tensorboard_logger import (
-    TensorBoardLogger,
     TensorBoardConfig,
+    TensorBoardLogger,
     create_tensorboard_logger,
 )
 
@@ -96,6 +100,12 @@ class TrainingConfig:
 
     # Multi-turn dataset configuration (Kevin mode)
     multiturn_dataset_builder: MultiTurnKernelBenchDatasetBuilder | None = None
+
+    # Submission target: "kernelbench" or "gpumode"
+    submission_target: str = "kernelbench"
+
+    # GPU Mode dataset configuration (used when submission_target="gpumode")
+    gpumode_dataset_builder: GPUModeDatasetBuilder | None = None
 
     # Training mode: "single_turn" or "multi_turn"
     mode: str = "single_turn"
@@ -134,7 +144,9 @@ class TrainingConfig:
 
     # Resume from checkpoint
     load_checkpoint_path: str | None = None
-    resume_from_batch: int | None = None  # Resume from specific batch number (uses existing checkpoints file)
+    resume_from_batch: int | None = (
+        None  # Resume from specific batch number (uses existing checkpoints file)
+    )
     start_batch: int = 0  # Start batch index (used with load_checkpoint_path for new runs)
 
 
@@ -210,10 +222,9 @@ async def do_group_rollout_with_envs(
     envs = await env_group_builder.make_envs()
 
     # Do rollouts for each env
-    rollout_results = await asyncio.gather(*[
-        do_single_rollout(policy, env)
-        for env in envs
-    ], return_exceptions=True)
+    rollout_results = await asyncio.gather(
+        *[do_single_rollout(policy, env) for env in envs], return_exceptions=True
+    )
 
     # Filter out failed rollouts
     trajectories = []
@@ -328,9 +339,7 @@ def compute_trajectory_metrics(
         metrics["time/modal_eval_max"] = float(np.max(all_modal_eval_times))
 
     metrics["batch/num_groups"] = len(trajectory_groups)
-    metrics["batch/num_trajectories"] = sum(
-        len(tg.trajectories_G) for tg in trajectory_groups
-    )
+    metrics["batch/num_trajectories"] = sum(len(tg.trajectories_G) for tg in trajectory_groups)
 
     return metrics
 
@@ -425,8 +434,8 @@ def compute_multiturn_trajectory_metrics(
             if traj_speedups:
                 all_best_speedup.append(max(traj_speedups))
 
-            # Check success from env if it's a MultiTurnKernelBenchEnv
-            if isinstance(env, MultiTurnKernelBenchEnv):
+            # Check success from env if it's a multi-turn env
+            if isinstance(env, (MultiTurnKernelBenchEnv, MultiTurnGPUModeEnv)):
                 all_success.append(float(env.state.success))
                 all_num_turns.append(env.state.turn_idx)
 
@@ -471,9 +480,7 @@ def compute_multiturn_trajectory_metrics(
             metrics[f"multiturn/turn_{turn}/correct_rate"] = float(np.mean(turn_correct[turn]))
 
     metrics["batch/num_groups"] = len(trajectory_groups)
-    metrics["batch/num_trajectories"] = sum(
-        len(tg.trajectories_G) for tg in trajectory_groups
-    )
+    metrics["batch/num_trajectories"] = sum(len(tg.trajectories_G) for tg in trajectory_groups)
     metrics["batch/total_steps"] = len(all_step_scores)
 
     return metrics
@@ -498,7 +505,7 @@ def apply_discounted_returns_to_trajectories(
     for tg, envs in zip(trajectory_groups, env_groups):
         for traj, env in zip(tg.trajectories_G, envs):
             # Get step scores from env
-            if isinstance(env, MultiTurnKernelBenchEnv):
+            if isinstance(env, (MultiTurnKernelBenchEnv, MultiTurnGPUModeEnv)):
                 step_scores = env.get_step_scores()
             else:
                 # Fallback: extract from transitions
@@ -599,11 +606,9 @@ async def save_checkpoint_and_get_sampling_client(
     with timed("save_checkpoint", metrics):
         # Always save checkpoint: at start (batch_idx == start_batch) or every save_every batches
         # This ensures we can resume even if training crashes early
-        should_save = (
-            save_every > 0 and (
-                batch_idx == start_batch or  # Initial checkpoint
-                (batch_idx > start_batch and batch_idx % save_every == 0)  # Periodic checkpoints
-            )
+        should_save = save_every > 0 and (
+            batch_idx == start_batch  # Initial checkpoint
+            or (batch_idx > start_batch and batch_idx % save_every == 0)  # Periodic checkpoints
         )
         if should_save:
             path_dict = await checkpoint_utils.save_checkpoint_async(
@@ -717,8 +722,44 @@ async def run_training_loop(
     tokenizer = training_client.get_tokenizer()
 
     # Create dataset (pass tokenizer for renderer)
-    # Choose dataset builder based on mode
-    if is_multiturn:
+    # Choose dataset builder based on submission_target and mode
+    if cfg.submission_target == "gpumode":
+        # GPU Mode target
+        if cfg.gpumode_dataset_builder is None:
+            raise ValueError("gpumode_dataset_builder is required when submission_target='gpumode'")
+        if is_multiturn:
+            dataset_builder = MultiTurnGPUModeDatasetBuilder(
+                task_root=cfg.gpumode_dataset_builder.task_root,
+                task_names=cfg.gpumode_dataset_builder.task_names,
+                gpu_type=cfg.gpumode_dataset_builder.gpu_type,
+                gpumode_modal_app=cfg.gpumode_dataset_builder.gpumode_modal_app,
+                batch_size=cfg.gpumode_dataset_builder.batch_size,
+                group_size=cfg.gpumode_dataset_builder.group_size,
+                num_epochs=cfg.gpumode_dataset_builder.num_epochs,
+                shuffle=cfg.gpumode_dataset_builder.shuffle,
+                max_turns=cfg.max_turns,
+                early_stop_on_correct=cfg.gpumode_dataset_builder.early_stop_on_correct,
+                speedup_threshold=cfg.gpumode_dataset_builder.speedup_threshold,
+                num_correct_trials=cfg.gpumode_dataset_builder.num_correct_trials,
+                measure_performance=cfg.gpumode_dataset_builder.measure_performance,
+                reward_format_weight=cfg.gpumode_dataset_builder.reward_format_weight,
+                reward_compile_weight=cfg.gpumode_dataset_builder.reward_compile_weight,
+                reward_correctness_weight=cfg.gpumode_dataset_builder.reward_correctness_weight,
+                reward_speed_weight=cfg.gpumode_dataset_builder.reward_speed_weight,
+                reward_length_weight=cfg.gpumode_dataset_builder.reward_length_weight,
+                reward_thinking_weight=cfg.gpumode_dataset_builder.reward_thinking_weight,
+                renderer_name=cfg.gpumode_dataset_builder.renderer_name,
+                test_fraction=cfg.gpumode_dataset_builder.test_fraction,
+                prompt_option=cfg.gpumode_dataset_builder.prompt_option,
+                modal_timeout=cfg.gpumode_dataset_builder.modal_timeout,
+                compute_baselines=cfg.gpumode_dataset_builder.compute_baselines,
+            )
+            logger.info("Using MultiTurnGPUModeDatasetBuilder")
+        else:
+            dataset_builder = cfg.gpumode_dataset_builder
+            logger.info("Using GPUModeDatasetBuilder (single-turn)")
+    elif is_multiturn:
+        # KernelBench multi-turn
         if cfg.multiturn_dataset_builder is not None:
             dataset_builder = cfg.multiturn_dataset_builder
         else:
@@ -756,6 +797,7 @@ async def run_training_loop(
             )
         logger.info("Using MultiTurnKernelBenchDatasetBuilder")
     else:
+        # KernelBench single-turn (default)
         dataset_builder = cfg.dataset_builder
         logger.info("Using KernelBenchDatasetBuilder (single-turn)")
 
@@ -785,16 +827,19 @@ async def run_training_loop(
         if is_multiturn:
             # Multi-turn: need to keep env groups for discounted return computation
             with timed("rollout", metrics):
-                results = await asyncio.gather(*[
-                    do_group_rollout_with_envs(
-                        sampling_client,
-                        builder,
-                        max_tokens=cfg.max_tokens,
-                        temperature=cfg.temperature,
-                        do_remove_constant_reward_groups=cfg.remove_constant_reward_groups,
-                    )
-                    for builder in env_group_builders
-                ], return_exceptions=True)
+                results = await asyncio.gather(
+                    *[
+                        do_group_rollout_with_envs(
+                            sampling_client,
+                            builder,
+                            max_tokens=cfg.max_tokens,
+                            temperature=cfg.temperature,
+                            do_remove_constant_reward_groups=cfg.remove_constant_reward_groups,
+                        )
+                        for builder in env_group_builders
+                    ],
+                    return_exceptions=True,
+                )
 
             # Unpack and filter (handle exceptions and None results)
             trajectory_groups = []
@@ -827,16 +872,19 @@ async def run_training_loop(
         else:
             # Single-turn: original path
             with timed("rollout", metrics):
-                results = await asyncio.gather(*[
-                    do_group_rollout_and_filter(
-                        sampling_client,
-                        builder,
-                        max_tokens=cfg.max_tokens,
-                        temperature=cfg.temperature,
-                        do_remove_constant_reward_groups=cfg.remove_constant_reward_groups,
-                    )
-                    for builder in env_group_builders
-                ], return_exceptions=True)
+                results = await asyncio.gather(
+                    *[
+                        do_group_rollout_and_filter(
+                            sampling_client,
+                            builder,
+                            max_tokens=cfg.max_tokens,
+                            temperature=cfg.temperature,
+                            do_remove_constant_reward_groups=cfg.remove_constant_reward_groups,
+                        )
+                        for builder in env_group_builders
+                    ],
+                    return_exceptions=True,
+                )
 
             # Filter out None (removed constant reward groups) and exceptions
             trajectory_groups = []

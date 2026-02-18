@@ -1,0 +1,90 @@
+# GPU Mode RL Training - Single-Turn Configuration
+# ================================================
+#
+# Train on GPU Mode competition tasks using the custom_kernel format.
+# Tasks are discovered from task.yml files in the task_root directory.
+#
+# Prerequisites:
+#   1. Deploy the Modal app (`discord-bot-runner`)
+#   2. Be authenticated with Modal (`modal token new`)
+#
+# Usage:
+#   python -m kernel_rl.scripts.train_kernel_rl \
+#       --config kernel_rl/config/rl_gpumode.yaml \
+#       log_path=./runs/gpumode_experiment
+
+# =============================================================================
+# Model Configuration
+# =============================================================================
+model_name: "Qwen/Qwen3-30B-A3B"
+lora_rank: 256
+learning_rate: 0.000002
+
+# =============================================================================
+# Generation Configuration
+# =============================================================================
+max_tokens: 16384
+temperature: 1.0
+
+# =============================================================================
+# Submission Target
+# =============================================================================
+submission_target: "gpumode"
+mode: "single_turn"
+
+# =============================================================================
+# Training Configuration
+# =============================================================================
+num_substeps: 2
+loss_fn: "importance_sampling"
+remove_constant_reward_groups: true
+
+# =============================================================================
+# Logging and Checkpointing
+# =============================================================================
+log_path: "./runs/gpumode_single"
+save_every: 1
+eval_every: 10
+
+# =============================================================================
+# GPU Mode Dataset Configuration
+# =============================================================================
+gpumode_dataset_builder:
+  # Task selection
+  task_root: "../ttt_discover/gpu_mode"
+  task_names: ["trimul"]
+  gpu_type: "A100"
+  gpumode_modal_app: "discord-bot-runner"
+
+  # Training configuration
+  batch_size: 4
+  group_size: 8
+  num_epochs: 1
+  shuffle: true
+
+  # Evaluation configuration
+  num_correct_trials: 5
+  measure_performance: true
+
+  # Reward configuration (Kevin-style)
+  reward_format_weight: 0.0
+  reward_compile_weight: 0.0
+  reward_correctness_weight: 0.3
+  reward_speed_weight: 1.0
+  reward_length_weight: 0.0
+  reward_thinking_weight: 0.0
+
+  # Test split
+  test_fraction: 0.1
+
+  # Renderer
+  renderer_name: "qwen3"
+
+  # Prompt configuration
+  prompt_option: "zero_shot"
+
+  # Modal configuration
+  modal_timeout: 300.0
+
+  # Baseline computation
+  compute_baselines: true
