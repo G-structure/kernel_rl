@@ -1,4 +1,4 @@
-# KernelBench RL
+# KernelBench RL - old method
 
 RL training for GPU kernel optimization using [Tinker](https://tinker-docs.thinkingmachines.ai/) and [KernelBench](https://github.com/ScalingIntelligence/KernelBench).
 
